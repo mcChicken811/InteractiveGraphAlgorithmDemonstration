@@ -168,9 +168,9 @@ export function radialLayout(
   centre: number,
   aside: number,
   bounds: Bounds,
-  options: Partial<ForestLayoutOptions> = {},
+  options: Partial<ForestLayoutOptions & RadialOptions> = {},
 ): { points: Point[]; aside: Point[]; centre: Point; scale: number; rings: Ring[] } {
-  const o = { ...FOREST_DEFAULTS, ...options };
+  const o = { ...FOREST_DEFAULTS, minRadius: MIN_RADIUS, gap: RADIAL_GAP, zoom: 1, ...options };
   const group = aside ? treeLayout([], aside, bounds, o).aside : [];
   const left = o.padX;
   const right = group.length ? Math.min(...group.map((p) => p.x)) - ASIDE_MARGIN - ASIDE_GAP / 2 : bounds.width - o.padX;
@@ -179,11 +179,12 @@ export function radialLayout(
   const middle = { x: (left + right) / 2, y: (top + bottom) / 2 };
   const room = Math.max(0, Math.min((right - left) / 2, (bottom - top) / 2));
   const farthest = Math.max(0, ...places.map((p) => p.radius).filter(Number.isFinite));
-  const scale = farthest > 0 ? room / farthest : 0;
-  const drawn = (radius: number) => Math.max(Math.min(MIN_RADIUS, room), radius * scale);
+  // Zoom > 1 magnifies the distances (the farthest vertices then leave the canvas).
+  const scale = farthest > 0 ? (room / farthest) * o.zoom : 0;
+  const drawn = (radius: number) => Math.max(Math.min(o.minRadius, room), radius * scale);
   const radii = places.map((p, i) => (i === centre ? 0 : drawn(p.radius)));
   const angles = places.map((p) => p.angle);
-  spreadAlongRings(radii, angles, centre);
+  spreadAlongRings(radii, angles, centre, o.gap);
   const points = places.map((_, i) =>
     i === centre ? { ...middle } : { x: middle.x + radii[i] * Math.cos(angles[i]), y: middle.y + radii[i] * Math.sin(angles[i]) },
   );
@@ -200,6 +201,16 @@ export function radialLayout(
   return { points, aside: group, centre: middle, scale, rings };
 }
 
+/** Show by distance: how small vertices are allowed to sit, and how much the distances are magnified. */
+export interface RadialOptions {
+  /** The nearest a vertex other than the centre is drawn to it (px); default MIN_RADIUS. */
+  minRadius: number;
+  /** The least space between two vertices' centres (px); default RADIAL_GAP. */
+  gap: number;
+  /** Magnifies every distance by this (1: the farthest vertex at the edge of the space). */
+  zoom: number;
+}
+
 /** Show by distance: a circle round the centre through the vertices at these distances. */
 export interface Ring {
   /** Its radius on screen (px). */
@@ -209,11 +220,11 @@ export interface Ring {
 }
 
 /**
- * Separates points given in polar form (radius, angle) that are closer than RADIAL_GAP by
+ * Separates points given in polar form (radius, angle) that are closer than `gap` by
  * turning them apart along their circles — each pair half the missing arc each way — over
  * a few passes. Radii never change; the point at `fixed` (the centre) does not move.
  */
-function spreadAlongRings(radii: number[], angles: number[], fixed: number): void {
+function spreadAlongRings(radii: number[], angles: number[], fixed: number, gap = RADIAL_GAP): void {
   const at = (i: number) => ({ x: radii[i] * Math.cos(angles[i]), y: radii[i] * Math.sin(angles[i]) });
   for (let pass = 0; pass < 200; pass++) {
     let moved = false;
@@ -223,9 +234,9 @@ function spreadAlongRings(radii: number[], angles: number[], fixed: number): voi
         const [p, q] = [at(i), at(j)];
         const d = Math.hypot(p.x - q.x, p.y - q.y);
         const dr = Math.abs(radii[i] - radii[j]);
-        if (d >= RADIAL_GAP - 0.5 || dr >= RADIAL_GAP) continue;
+        if (d >= gap - 0.5 || dr >= gap) continue;
         // The sideways (along-the-ring) distance they need, given how far apart their rings are.
-        const need = Math.sqrt(RADIAL_GAP * RADIAL_GAP - dr * dr) - Math.sqrt(Math.max(0, d * d - dr * dr));
+        const need = Math.sqrt(gap * gap - dr * dr) - Math.sqrt(Math.max(0, d * d - dr * dr));
         let diff = angles[j] - angles[i];
         while (diff > Math.PI) diff -= 2 * Math.PI;
         while (diff < -Math.PI) diff += 2 * Math.PI;

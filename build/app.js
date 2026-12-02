@@ -1013,6 +1013,9 @@
 	function radialLayout(places, centre, aside, bounds, options = {}) {
 		const o = {
 			...FOREST_DEFAULTS,
+			minRadius: 64,
+			gap: 54,
+			zoom: 1,
 			...options
 		};
 		const group = aside ? treeLayout([], aside, bounds, o).aside : [];
@@ -1026,11 +1029,11 @@
 		};
 		const room = Math.max(0, Math.min((right - left) / 2, (bottom - top) / 2));
 		const farthest = Math.max(0, ...places.map((p) => p.radius).filter(Number.isFinite));
-		const scale = farthest > 0 ? room / farthest : 0;
-		const drawn = (radius) => Math.max(Math.min(64, room), radius * scale);
+		const scale = farthest > 0 ? room / farthest * o.zoom : 0;
+		const drawn = (radius) => Math.max(Math.min(o.minRadius, room), radius * scale);
 		const radii = places.map((p, i) => i === centre ? 0 : drawn(p.radius));
 		const angles = places.map((p) => p.angle);
-		spreadAlongRings(radii, angles, centre);
+		spreadAlongRings(radii, angles, centre, o.gap);
 		const points = places.map((_, i) => i === centre ? { ...middle } : {
 			x: middle.x + radii[i] * Math.cos(angles[i]),
 			y: middle.y + radii[i] * Math.sin(angles[i])
@@ -1055,11 +1058,11 @@
 		};
 	}
 	/**
-	* Separates points given in polar form (radius, angle) that are closer than RADIAL_GAP by
+	* Separates points given in polar form (radius, angle) that are closer than `gap` by
 	* turning them apart along their circles — each pair half the missing arc each way — over
 	* a few passes. Radii never change; the point at `fixed` (the centre) does not move.
 	*/
-	function spreadAlongRings(radii, angles, fixed) {
+	function spreadAlongRings(radii, angles, fixed, gap = 54) {
 		const at = (i) => ({
 			x: radii[i] * Math.cos(angles[i]),
 			y: radii[i] * Math.sin(angles[i])
@@ -1071,8 +1074,8 @@
 				const [p, q] = [at(i), at(j)];
 				const d = Math.hypot(p.x - q.x, p.y - q.y);
 				const dr = Math.abs(radii[i] - radii[j]);
-				if (d >= 53.5 || dr >= 54) continue;
-				const need = Math.sqrt(2916 - dr * dr) - Math.sqrt(Math.max(0, d * d - dr * dr));
+				if (d >= gap - .5 || dr >= gap) continue;
+				const need = Math.sqrt(gap * gap - dr * dr) - Math.sqrt(Math.max(0, d * d - dr * dr));
 				let diff = angles[j] - angles[i];
 				while (diff > Math.PI) diff -= 2 * Math.PI;
 				while (diff < -Math.PI) diff += 2 * Math.PI;
@@ -1597,6 +1600,15 @@
 	/** Numbers the editors' clip paths apart (an id must be unique on the page). */
 	let clipIds = 0;
 	const BEND_MS = 450;
+	/** Show by distance: vertices are drawn as points of this radius (px), a quarter of a vertex's. */
+	const POINT_RADIUS = 5;
+	/** Show by distance with points: the nearest a point sits to the start, and to another point (px). */
+	const POINT_MIN_RADIUS = 14;
+	const POINT_GAP = 16;
+	/** Show by distance: the zoom range (×), and how much one pixel of scrolling zooms. */
+	const ZOOM_MIN = .5;
+	const ZOOM_MAX = 64;
+	const ZOOM_PER_PX = 1 / 400;
 	/** In the forest view, how far a curved edge bulges, as a share of its half length. */
 	const FOREST_BULGE = .6;
 	/** …and at most (px). */
@@ -2051,6 +2063,7 @@
 			this.arc = next;
 			this.svg.classList.add("arc-diagram");
 			this.svg.classList.toggle("forest-view", next.kind !== "line");
+			this.svg.classList.toggle("radial-points", next.kind === "radial");
 			this.placeArcDiagram(true);
 			this.tweenBend(1);
 		}
@@ -2059,7 +2072,7 @@
 			this.arc.leaving = true;
 			this.moveTween = null;
 			this.finishMorph();
-			this.svg.classList.remove("arc-diagram", "forest-view");
+			this.svg.classList.remove("arc-diagram", "forest-view", "radial-points");
 			this.render();
 			this.tweenBend(0);
 		}
@@ -2081,7 +2094,12 @@
 				const radial = arc.radial;
 				const places = radial.places.filter((p) => this.graph.getNode(p.id));
 				const aside = (radial.aside ?? []).filter((id) => this.graph.getNode(id));
-				const { points, aside: group, centre: middle, rings } = radialLayout(places, places.findIndex((p) => p.id === radial.centre), aside.length, bounds, pads);
+				const { points, aside: group, centre: middle, rings } = radialLayout(places, places.findIndex((p) => p.id === radial.centre), aside.length, bounds, {
+					...pads,
+					minRadius: POINT_MIN_RADIUS,
+					gap: POINT_GAP,
+					zoom: arc.zoom ?? 1
+				});
 				arc.rings = {
 					centre: middle,
 					rings
@@ -2266,7 +2284,19 @@
 		* carried over to the next wheel event on the same edge.
 		*/
 		onWheel = (e) => {
-			if (this.locked || !this.graph.weighted || e.ctrlKey) return;
+			if (e.ctrlKey) return;
+			const arc = this.arc;
+			if (arc?.kind === "radial" && !arc.leaving) {
+				e.preventDefault();
+				const px = e.deltaMode === 1 ? e.deltaY * LINE_HEIGHT_PX : e.deltaMode === 2 ? e.deltaY * (window.innerHeight || 800) : e.deltaY;
+				const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, (arc.zoom ?? 1) * Math.exp(-px * ZOOM_PER_PX)));
+				if (zoom === arc.zoom) return;
+				arc.zoom = zoom;
+				this.placeArcDiagram(false);
+				this.message(`Zoom ×${zoom < 10 ? zoom.toFixed(1) : Math.round(zoom)} about the start: scroll up to spread the near distances apart, down to see the far ones.`);
+				return;
+			}
+			if (this.locked || !this.graph.weighted) return;
 			const edgeEl = e.target.closest("[data-edge-a]");
 			if (!edgeEl) return;
 			e.preventDefault();
@@ -2844,7 +2874,8 @@
 		arcGeometry(a, b, directed, key) {
 			let bulge = this.bulgeIn(this.arc, key, a, b);
 			if (this.arcBefore) bulge = this.bulgeIn(this.arcBefore, key, a, b) * (1 - this.morph) + bulge * this.morph;
-			const { d, mid } = halfEllipse(a, b, bulge * this.bend, 20, directed ? 21 : 20);
+			const rim = this.arc?.kind === "radial" && !this.arc.leaving ? POINT_RADIUS : 20;
+			const { d, mid } = halfEllipse(a, b, bulge * this.bend, rim, directed ? rim + 1 : rim);
 			return {
 				attrs: { d },
 				mid

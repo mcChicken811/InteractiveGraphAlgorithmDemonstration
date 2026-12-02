@@ -4256,6 +4256,52 @@ test.describe("algorithm simulation (Dijkstra's shortest paths)", () => {
     await expect(rings).toHaveCount(0);
   });
 
+  test('in Show by distance the vertices are points, edges reach them, and scrolling zooms about the start', async ({ page }) => {
+    await build(page);
+    await run(page);
+    const radialBtn = page.getByRole('button', { name: 'Show by distance' });
+    await radialBtn.click();
+    await page.waitForTimeout(1000); // let the vertices glide into place
+    // Points: a quarter of a vertex's size, filled.
+    const size = await cv.node(1).locator('circle').evaluate((c) => c.getBoundingClientRect().width);
+    expect(size).toBeLessThan(16);
+    // An edge's curve ends right at the point (not a vertex's radius away).
+    const [start, p0] = await Promise.all([
+      cv.edge(0, 1).locator('.edge-line').evaluate((l) => {
+        const path = l as SVGPathElement;
+        const pt = path.getPointAtLength(0);
+        const m = path.getScreenCTM()!;
+        return { x: pt.x * m.a + m.e, y: pt.y * m.d + m.f };
+      }),
+      cv.node(0).locator('circle').evaluate((c) => { const r = c.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; }),
+    ]);
+    expect(Math.hypot(start.x - p0.x, start.y - p0.y)).toBeLessThan(9);
+    // Zoom: scrolling up magnifies the distances about the start; the circles follow.
+    const radius = (id: number) =>
+      page.evaluate((v) => {
+        const c = (id: number) => { const r = document.querySelector(`#canvas [data-node-id="${id}"] circle`)!.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
+        const [a, b] = [c(0), c(v)];
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      }, id);
+    const ring = () => cv.canvas.locator('.distance-rings .ring').last().evaluate((c) => Number(c.getAttribute('r')));
+    const [r1, ringBefore] = [await radius(1), await ring()];
+    const middle = (await cv.canvas.boundingBox())!;
+    await page.mouse.move(middle.x + 100, middle.y + 100);
+    await page.mouse.wheel(0, -400 * Math.log(2)); // ×2
+    await expect.poll(() => radius(1)).toBeGreaterThan(r1 * 1.9);
+    expect(await radius(1)).toBeLessThan(r1 * 2.1);
+    expect(await ring()).toBeCloseTo(ringBefore * 2, 0);
+    await expect(message(page)).toContainText('Zoom ×2.0 about the start');
+    // Leaving and coming back starts again at ×1.
+    await radialBtn.click();
+    await radialBtn.click();
+    await page.waitForTimeout(1000);
+    expect(await radius(1)).toBeCloseTo(r1, 0);
+    // Out of the view, the vertices are full size again.
+    await radialBtn.click();
+    await expect.poll(() => cv.node(1).locator('circle').evaluate((c) => c.getBoundingClientRect().width)).toBeGreaterThan(30); // full size (points are under 16)
+  });
+
   test('hovering a vertex shows its shortest distance δ, even before the run has reached it', async ({ page }) => {
     await build(page);
     await run(page);

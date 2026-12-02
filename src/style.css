@@ -1026,6 +1026,37 @@ button:disabled {
   opacity: 1;
 }
 
+/* Show by distance: vertices are points (a quarter of their size), so near distances can sit
+   close to the start and to each other; hovering the priority queue brings them back. */
+#canvas.radial-points .node .node-index,
+#canvas.radial-points .node .sim-label {
+  opacity: 0;
+}
+
+#canvas.radial-points.peek-ids .node .node-index,
+#canvas.radial-points.peek-labels .node .sim-label {
+  opacity: 1;
+}
+
+#canvas.radial-points:not(.peek-ids, .peek-labels) .node circle {
+  transform: scale(0.25);
+  fill: var(--accent);
+  stroke-width: 6;
+}
+
+#canvas.radial-points:not(.peek-ids, .peek-labels) .node.sim-done circle {
+  fill: var(--sim-done);
+}
+
+#canvas.radial-points:not(.peek-ids, .peek-labels) .node.sim-current circle {
+  fill: var(--sim-current);
+}
+
+/* Notes sit closer above a point than above a full vertex. */
+#canvas.radial-points:not(.peek-ids, .peek-labels) .node-note {
+  transform: translateY(16px);
+}
+
 #canvas.sim-compact:not(.peek-ids, .peek-labels) .node circle {
   /* The circle is centred on the node's origin, so this scales it about its centre. */
   transform: scale(0.5);

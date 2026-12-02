@@ -275,6 +275,22 @@ describe('radialLayout (Show by distance: positions)', () => {
     expect(Math.hypot(points[5].x - middle.x, points[5].y - middle.y)).toBeCloseTo(rings[2].radius);
   });
 
+  it('zoom magnifies every distance about the centre; distances sharing the smallest circle then part', () => {
+    const places = [
+      { radius: 0, angle: 0 },
+      { radius: 1, angle: 0 },
+      { radius: 2, angle: 2 },
+      { radius: 60, angle: 4 },
+    ];
+    const at1 = radialLayout(places, 0, 0, BOUNDS, { ...opts, minRadius: 14, gap: 16 });
+    expect(at1.rings.map((r) => r.distances)).toEqual([[1, 2], [60]]); // 1 and 2 both held out at 14 px
+    const at8 = radialLayout(places, 0, 0, BOUNDS, { ...opts, minRadius: 14, gap: 16, zoom: 8 });
+    expect(at8.scale).toBeCloseTo(at1.scale * 8);
+    expect(at8.rings.map((r) => r.distances)).toEqual([[1], [2], [60]]); // each its own circle
+    expect(at8.rings[1].radius / at8.rings[0].radius).toBeCloseTo(2);
+    expect(at8.centre).toEqual(at1.centre); // about the centre
+  });
+
   it('with vertices set aside, the circle moves into the space to their left', () => {
     const { centre, aside } = radialLayout([{ radius: 0, angle: 0 }, { radius: 5, angle: 0 }], 0, 3, BOUNDS, opts);
     expect(aside).toHaveLength(3);

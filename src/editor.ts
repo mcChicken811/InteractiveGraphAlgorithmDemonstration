@@ -80,6 +80,8 @@ interface ArcState {
   radial: RadialDiagram | null;
   /** radial: the circles round the centre, one per distance (set when the vertices are placed). */
   rings?: { centre: Point; rings: Ring[] };
+  /** radial: how much the distances are magnified (scrolling zooms; 1 fits the farthest vertex). */
+  zoom?: number;
   rank: Map<NodeId, number>;
   /** tree: the vertices set aside (BFS: not reached yet). */
   aside: Set<NodeId>;
@@ -92,6 +94,16 @@ interface ArcState {
   /** Exiting: edges are straightening out; the state is dropped once they are straight. */
   leaving: boolean;
 }
+
+/** Show by distance: vertices are drawn as points of this radius (px), a quarter of a vertex's. */
+const POINT_RADIUS = NODE_RADIUS / 4;
+/** Show by distance with points: the nearest a point sits to the start, and to another point (px). */
+const POINT_MIN_RADIUS = 14;
+const POINT_GAP = 16;
+/** Show by distance: the zoom range (×), and how much one pixel of scrolling zooms. */
+const ZOOM_MIN = 0.5;
+const ZOOM_MAX = 64;
+const ZOOM_PER_PX = 1 / 400;
 
 /** In the forest view, how far a curved edge bulges, as a share of its half length. */
 const FOREST_BULGE = 0.6;
@@ -584,6 +596,7 @@ export class GraphEditor {
     this.arc = next;
     this.svg.classList.add('arc-diagram');
     this.svg.classList.toggle('forest-view', next.kind !== 'line');
+    this.svg.classList.toggle('radial-points', next.kind === 'radial');
     this.placeArcDiagram(true);
     this.tweenBend(1);
   }
@@ -593,7 +606,7 @@ export class GraphEditor {
     this.arc.leaving = true;
     this.moveTween = null; // vertices stay where they are now
     this.finishMorph();
-    this.svg.classList.remove('arc-diagram', 'forest-view');
+    this.svg.classList.remove('arc-diagram', 'forest-view', 'radial-points');
     this.render(); // the white spine goes at once; the arcs straighten out over the tween
     this.tweenBend(0);
   }
@@ -611,7 +624,12 @@ export class GraphEditor {
       const places = radial.places.filter((p) => this.graph.getNode(p.id));
       const aside = (radial.aside ?? []).filter((id) => this.graph.getNode(id));
       const centre = places.findIndex((p) => p.id === radial.centre);
-      const { points, aside: group, centre: middle, rings } = radialLayout(places, centre, aside.length, bounds, pads);
+      const { points, aside: group, centre: middle, rings } = radialLayout(places, centre, aside.length, bounds, {
+        ...pads,
+        minRadius: POINT_MIN_RADIUS,
+        gap: POINT_GAP,
+        zoom: arc.zoom ?? 1,
+      });
       arc.rings = { centre: middle, rings };
       to = new Map([...places.map((p, i): [NodeId, Point] => [p.id, points[i]]), ...aside.map((id, i): [NodeId, Point] => [id, group[i]])]);
     } else if (arc.kind !== 'line') {
@@ -801,7 +819,20 @@ export class GraphEditor {
    * carried over to the next wheel event on the same edge.
    */
   private onWheel = (e: WheelEvent): void => {
-    if (this.locked || !this.graph.weighted || e.ctrlKey) return; // ctrl+wheel is the browser's zoom
+    if (e.ctrlKey) return; // ctrl+wheel is the browser's zoom
+    // Show by distance: scrolling zooms the distances about the start (up = in).
+    const arc = this.arc;
+    if (arc?.kind === 'radial' && !arc.leaving) {
+      e.preventDefault();
+      const px = e.deltaMode === 1 ? e.deltaY * LINE_HEIGHT_PX : e.deltaMode === 2 ? e.deltaY * (window.innerHeight || 800) : e.deltaY;
+      const zoom = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, (arc.zoom ?? 1) * Math.exp(-px * ZOOM_PER_PX)));
+      if (zoom === arc.zoom) return;
+      arc.zoom = zoom;
+      this.placeArcDiagram(false);
+      this.message(`Zoom ×${zoom < 10 ? zoom.toFixed(1) : Math.round(zoom)} about the start: scroll up to spread the near distances apart, down to see the far ones.`);
+      return;
+    }
+    if (this.locked || !this.graph.weighted) return;
     const edgeEl = (e.target as Element).closest<SVGGElement>('[data-edge-a]');
     if (!edgeEl) return;
     e.preventDefault();
@@ -1379,7 +1410,9 @@ export class GraphEditor {
   private arcGeometry(a: Point, b: Point, directed: boolean, key: string): { attrs: Record<string, string>; mid: Point } {
     let bulge = this.bulgeIn(this.arc!, key, a, b);
     if (this.arcBefore) bulge = this.bulgeIn(this.arcBefore, key, a, b) * (1 - this.morph) + bulge * this.morph;
-    const { d, mid } = halfEllipse(a, b, bulge * this.bend, NODE_RADIUS, directed ? NODE_RADIUS + 1 : NODE_RADIUS);
+    // Show by distance draws the vertices as points: edges reach right up to them.
+    const rim = this.arc?.kind === 'radial' && !this.arc.leaving ? POINT_RADIUS : NODE_RADIUS;
+    const { d, mid } = halfEllipse(a, b, bulge * this.bend, rim, directed ? rim + 1 : rim);
     return { attrs: { d }, mid };
   }
 
