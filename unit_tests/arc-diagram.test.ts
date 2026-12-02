@@ -3,13 +3,17 @@ import {
   ASIDE_GAP,
   ASIDE_MARGIN,
   FOREST_DEFAULTS,
+  MIN_RADIUS,
+  RADIAL_GAP,
   ROW_DEFAULTS,
   forestLayout,
   halfEllipse,
+  radialLayout,
   rowLayout,
   treeLayout,
   type Point,
 } from '../src/arc-diagram.js';
+import { radialAngles } from '../src/algorithms/tidy-tree.js';
 
 const BOUNDS = { width: 1000, height: 600 };
 
@@ -177,5 +181,104 @@ describe('halfEllipse', () => {
     const ps = points(halfEllipse(a, b, 200, 20, 21).d);
     expect(dist(ps[0], a)).toBeCloseTo(20, 1);
     expect(dist(ps[ps.length - 1], b)).toBeCloseTo(21, 1);
+  });
+});
+
+describe('radialAngles (Show by distance: directions)', () => {
+  it('a star spreads its leaves evenly round the full circle, from straight up', () => {
+    const parent = new Map<number, number | null>([[0, null], [1, 0], [2, 0], [3, 0], [4, 0]]);
+    const angles = radialAngles(0, parent);
+    const leaves = [1, 2, 3, 4].map((v) => angles.get(v)!);
+    for (let i = 1; i < 4; i++) expect(leaves[i] - leaves[i - 1]).toBeCloseTo(Math.PI / 2);
+    expect(leaves[0]).toBeCloseTo(-Math.PI / 2 + Math.PI / 4); // the middle of the first quarter
+  });
+
+  it('each subtree gets a wedge sized by its leaves, inside its parent’s wedge', () => {
+    // 0 → 1 → {3, 4, 5}; 0 → 2 (a leaf): 1's subtree has 3 of the 4 leaves.
+    const parent = new Map<number, number | null>([[0, null], [1, 0], [2, 0], [3, 1], [4, 1], [5, 1]]);
+    const a = radialAngles(0, parent);
+    const start = -Math.PI / 2;
+    expect(a.get(1)).toBeCloseTo(start + (2 * Math.PI * 3) / 4 / 2); // the middle of its ¾ wedge
+    expect(a.get(2)).toBeCloseTo(start + (2 * Math.PI * 3) / 4 + Math.PI / 4);
+    for (const v of [3, 4, 5]) {
+      expect(a.get(v)!).toBeGreaterThan(start);
+      expect(a.get(v)!).toBeLessThan(start + (2 * Math.PI * 3) / 4);
+    }
+  });
+
+  it('leaves out vertices not hanging from the root, and survives a loop', () => {
+    const parent = new Map<number, number | null>([[0, null], [1, 0], [2, 3], [3, 2]]);
+    expect([...radialAngles(0, parent).keys()].sort()).toEqual([0, 1]);
+  });
+});
+
+describe('radialLayout (Show by distance: positions)', () => {
+  const BOUNDS = { width: 1000, height: 700 };
+  const opts = { padX: 56, padTop: 80, padBottom: 96 };
+  const middle = { x: 500, y: 80 + (700 - 80 - 96) / 2 };
+
+  it('puts the centre in the middle and the others out in proportion to their distance', () => {
+    const places = [
+      { radius: 0, angle: 0 },
+      { radius: 10, angle: 0 }, // right
+      { radius: 20, angle: Math.PI / 2 }, // down
+      { radius: 40, angle: Math.PI }, // left: the farthest, at the edge of the room
+    ];
+    const { points, centre, scale } = radialLayout(places, 0, 0, BOUNDS, opts);
+    expect(centre).toEqual(middle);
+    expect(points[0]).toEqual(middle);
+    const room = Math.min((1000 - 112) / 2, (700 - 80 - 96) / 2);
+    expect(scale).toBeCloseTo(room / 40);
+    const r = (p: Point) => Math.hypot(p.x - middle.x, p.y - middle.y);
+    expect(r(points[3])).toBeCloseTo(room);
+    expect(r(points[2]) / r(points[1])).toBeCloseTo(2);
+    expect(points[1].y).toBeCloseTo(middle.y); // its direction kept
+    expect(points[3].x).toBeLessThan(middle.x);
+  });
+
+  it('never nearer the centre than MIN_RADIUS (distance 0 included)', () => {
+    const { points } = radialLayout([{ radius: 0, angle: 0 }, { radius: 0, angle: 1 }, { radius: 100, angle: 3 }], 0, 0, BOUNDS, opts);
+    expect(Math.hypot(points[1].x - middle.x, points[1].y - middle.y)).toBeCloseTo(MIN_RADIUS);
+  });
+
+  it('spreads crowded vertices along their circles: radii kept, every pair RADIAL_GAP apart', () => {
+    // Twelve vertices at about the same distance and direction.
+    const places = [{ radius: 0, angle: 0 }, ...Array.from({ length: 12 }, (_, i) => ({ radius: 50 + (i % 3), angle: 0.01 * i }))];
+    places.push({ radius: 100, angle: 2 });
+    const { points, scale } = radialLayout(places, 0, 0, BOUNDS, opts);
+    places.forEach((p, i) => {
+      if (i === 0) return;
+      expect(Math.hypot(points[i].x - middle.x, points[i].y - middle.y)).toBeCloseTo(Math.max(MIN_RADIUS, p.radius * scale), 6);
+    });
+    for (let i = 1; i < points.length; i++)
+      for (let j = i + 1; j < points.length; j++)
+        expect(Math.hypot(points[i].x - points[j].x, points[i].y - points[j].y)).toBeGreaterThan(RADIAL_GAP - 1);
+  });
+
+  it('gives one circle per distance, through the vertices at it; distances held out at MIN_RADIUS share one', () => {
+    const places = [
+      { radius: 0, angle: 0 }, // the centre: no circle
+      { radius: 1, angle: 0 }, // 1 and 2 are both nearer than MIN_RADIUS: one circle
+      { radius: 2, angle: 1 },
+      { radius: 30, angle: 2 },
+      { radius: 30, angle: 3 }, // the same distance: the same circle
+      { radius: 60, angle: 4 },
+    ];
+    const { rings, points, scale } = radialLayout(places, 0, 0, BOUNDS, opts);
+    expect(rings).toEqual([
+      { radius: MIN_RADIUS, distances: [1, 2] },
+      { radius: 30 * scale, distances: [30] },
+      { radius: 60 * scale, distances: [60] },
+    ]);
+    // Each vertex lies on the circle of its distance.
+    expect(Math.hypot(points[3].x - middle.x, points[3].y - middle.y)).toBeCloseTo(rings[1].radius);
+    expect(Math.hypot(points[5].x - middle.x, points[5].y - middle.y)).toBeCloseTo(rings[2].radius);
+  });
+
+  it('with vertices set aside, the circle moves into the space to their left', () => {
+    const { centre, aside } = radialLayout([{ radius: 0, angle: 0 }, { radius: 5, angle: 0 }], 0, 3, BOUNDS, opts);
+    expect(aside).toHaveLength(3);
+    for (const p of aside) expect(p.x).toBeGreaterThan(centre.x);
+    expect(centre.x).toBeLessThan(500);
   });
 });

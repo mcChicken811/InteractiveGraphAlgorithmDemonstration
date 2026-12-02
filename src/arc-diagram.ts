@@ -145,6 +145,100 @@ export function treeLayout(
   return { tree, aside: group };
 }
 
+/** Show by distance: the nearest a vertex other than the centre is drawn to it (px). */
+export const MIN_RADIUS = 64;
+/** Show by distance: the least space between two vertices' centres (px: a vertex's width and a gap). */
+export const RADIAL_GAP = 54;
+
+/**
+ * Places vertices around a centre by distance (Dijkstra's Show by distance): the centre
+ * vertex (`centre`, an index into `places`) in the middle of the free space, every other
+ * vertex in the direction of its `angle`, at a radius in proportion to its `radius` — the
+ * farthest at the edge of the space — but never nearer than MIN_RADIUS, so vertices at
+ * distance 0 do not cover the centre. `aside` vertices go in a group on the right, as in
+ * treeLayout, and the circle is centred in the space to their left.
+ *
+ * Vertices at similar distances in similar directions would overlap (near the centre
+ * especially, where the scale crowds them), so pairs closer than RADIAL_GAP are then
+ * spread apart along their own circles: only their angles change, never their radii, so
+ * the picture still reads distance as distance from the centre.
+ */
+export function radialLayout(
+  places: ReadonlyArray<{ radius: number; angle: number }>,
+  centre: number,
+  aside: number,
+  bounds: Bounds,
+  options: Partial<ForestLayoutOptions> = {},
+): { points: Point[]; aside: Point[]; centre: Point; scale: number; rings: Ring[] } {
+  const o = { ...FOREST_DEFAULTS, ...options };
+  const group = aside ? treeLayout([], aside, bounds, o).aside : [];
+  const left = o.padX;
+  const right = group.length ? Math.min(...group.map((p) => p.x)) - ASIDE_MARGIN - ASIDE_GAP / 2 : bounds.width - o.padX;
+  const top = o.padTop;
+  const bottom = bounds.height - o.padBottom;
+  const middle = { x: (left + right) / 2, y: (top + bottom) / 2 };
+  const room = Math.max(0, Math.min((right - left) / 2, (bottom - top) / 2));
+  const farthest = Math.max(0, ...places.map((p) => p.radius).filter(Number.isFinite));
+  const scale = farthest > 0 ? room / farthest : 0;
+  const drawn = (radius: number) => Math.max(Math.min(MIN_RADIUS, room), radius * scale);
+  const radii = places.map((p, i) => (i === centre ? 0 : drawn(p.radius)));
+  const angles = places.map((p) => p.angle);
+  spreadAlongRings(radii, angles, centre);
+  const points = places.map((_, i) =>
+    i === centre ? { ...middle } : { x: middle.x + radii[i] * Math.cos(angles[i]), y: middle.y + radii[i] * Math.sin(angles[i]) },
+  );
+  // One circle per distance the vertices are at (distances drawn at the same radius — those
+  // held out at MIN_RADIUS — share one), innermost first.
+  const rings: Ring[] = [];
+  const distances = [...new Set(places.filter((_, i) => i !== centre).map((p) => p.radius))].filter(Number.isFinite).sort((a, b) => a - b);
+  for (const distance of distances) {
+    const radius = drawn(distance);
+    const last = rings.at(-1);
+    if (last && Math.abs(last.radius - radius) < 0.5) last.distances.push(distance);
+    else rings.push({ radius, distances: [distance] });
+  }
+  return { points, aside: group, centre: middle, scale, rings };
+}
+
+/** Show by distance: a circle round the centre through the vertices at these distances. */
+export interface Ring {
+  /** Its radius on screen (px). */
+  radius: number;
+  /** The distances of the vertices on it (several when held out at MIN_RADIUS together). */
+  distances: number[];
+}
+
+/**
+ * Separates points given in polar form (radius, angle) that are closer than RADIAL_GAP by
+ * turning them apart along their circles — each pair half the missing arc each way — over
+ * a few passes. Radii never change; the point at `fixed` (the centre) does not move.
+ */
+function spreadAlongRings(radii: number[], angles: number[], fixed: number): void {
+  const at = (i: number) => ({ x: radii[i] * Math.cos(angles[i]), y: radii[i] * Math.sin(angles[i]) });
+  for (let pass = 0; pass < 200; pass++) {
+    let moved = false;
+    for (let i = 0; i < radii.length; i++) {
+      for (let j = i + 1; j < radii.length; j++) {
+        if (i === fixed || j === fixed) continue;
+        const [p, q] = [at(i), at(j)];
+        const d = Math.hypot(p.x - q.x, p.y - q.y);
+        const dr = Math.abs(radii[i] - radii[j]);
+        if (d >= RADIAL_GAP - 0.5 || dr >= RADIAL_GAP) continue;
+        // The sideways (along-the-ring) distance they need, given how far apart their rings are.
+        const need = Math.sqrt(RADIAL_GAP * RADIAL_GAP - dr * dr) - Math.sqrt(Math.max(0, d * d - dr * dr));
+        let diff = angles[j] - angles[i];
+        while (diff > Math.PI) diff -= 2 * Math.PI;
+        while (diff < -Math.PI) diff += 2 * Math.PI;
+        const side = diff === 0 ? (i < j ? 1 : -1) : Math.sign(diff); // j turns this way, i the other
+        angles[i] -= (side * need) / 2 / Math.max(1, radii[i]);
+        angles[j] += (side * need) / 2 / Math.max(1, radii[j]);
+        moved = true;
+      }
+    }
+    if (!moved) break;
+  }
+}
+
 export interface ArcPath {
   /** SVG path data, from the rim of `a` to the rim of `b`. */
   d: string;

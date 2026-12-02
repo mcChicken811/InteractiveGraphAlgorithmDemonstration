@@ -4156,6 +4156,133 @@ test.describe("algorithm simulation (Dijkstra's shortest paths)", () => {
     expect(await settled()).toEqual(c);
   });
 
+  test('Show by distance: the start in the middle, every vertex out from it in proportion to its shortest distance', async ({ page }) => {
+    const radialBtn = page.getByRole('button', { name: 'Show by distance' });
+    const centre = (id: number) =>
+      cv.node(id).evaluate((g) => {
+        const r = g.querySelector('circle')!.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+    async function settled() {
+      let last = '';
+      await expect
+        .poll(async () => {
+          const now = JSON.stringify(await Promise.all([0, 1, 2, 3, 4].map(centre)));
+          const same = now === last;
+          last = now;
+          return same;
+        })
+        .toBe(true);
+      return Promise.all([0, 1, 2, 3, 4].map(centre));
+    }
+    await build(page);
+    await expect(radialBtn).toBeHidden();
+    await page.getByRole('button', { name: /Auto-layout/ }).click(); // on
+    await run(page);
+    await expect(radialBtn).toBeVisible();
+    await radialBtn.click(); // before any Update: the distances are worked out up front
+    await expect(radialBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: /Auto-layout/ })).toHaveAttribute('aria-pressed', 'false');
+    await expect(message(page)).toContainText('By distance from 0, worked out before the run');
+    const c = await settled();
+    // The start near the middle of the canvas (left to right, and between toolbar and status bar).
+    const canvas = (await cv.canvas.boundingBox())!;
+    expect(Math.abs(c[0].x - (canvas.x + canvas.width / 2))).toBeLessThan(5);
+    expect(c[0].y).toBeGreaterThan(canvas.y + canvas.height * 0.35);
+    expect(c[0].y).toBeLessThan(canvas.y + canvas.height * 0.65);
+    // δ = 4, 6, 9, 12 for vertices 1, 2, 3, 4: distances from the start in those proportions.
+    const r = (i: number) => Math.hypot(c[i].x - c[0].x, c[i].y - c[0].y);
+    expect(r(4) / r(1)).toBeCloseTo(12 / 4, 1);
+    expect(r(3) / r(2)).toBeCloseTo(9 / 6, 1);
+    expect(r(2)).toBeGreaterThan(r(1));
+    // Updates leave the picture as it is; pressing it again leaves the view.
+    await update(page);
+    expect(await settled()).toEqual(c);
+    await radialBtn.click();
+    await expect(radialBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(message(page)).toContainText('Left the distance view');
+  });
+
+  test('Show by distance draws a dashed circle round the start for each distance, labelled at its top', async ({ page }) => {
+    await build(page);
+    await run(page);
+    await page.getByRole('button', { name: 'Show by distance' }).click();
+    const rings = cv.canvas.locator('.distance-rings .ring');
+    await expect(rings).toHaveCount(4); // δ = 4, 6, 9, 12
+    await expect(cv.canvas.locator('.ring-label')).toHaveText(['12', '9', '6', '4']); // outermost first
+    expect(await rings.first().evaluate((c) => getComputedStyle(c).strokeDasharray)).not.toBe('none');
+    // Let the vertices glide into place, then: each on the circle of its distance, and each
+    // label at the top of its circle, straight above the start.
+    await page.waitForTimeout(1000);
+    const geometry = await page.evaluate(() => {
+      const canvas = document.querySelector('#canvas')!.getBoundingClientRect();
+      const circles = [...document.querySelectorAll<SVGCircleElement>('.distance-rings .ring')].map((c) => ({
+        cx: Number(c.getAttribute('cx')),
+        cy: Number(c.getAttribute('cy')),
+        r: Number(c.getAttribute('r')),
+      }));
+      const labels = [...document.querySelectorAll<SVGTextElement>('.ring-label text')].map((t) => ({
+        x: Number(t.getAttribute('x')),
+        y: Number(t.getAttribute('y')),
+      }));
+      const nodes = Object.fromEntries(
+        [...document.querySelectorAll<SVGGElement>('#canvas [data-node-id]')].map((g) => {
+          const r = g.querySelector('circle')!.getBoundingClientRect();
+          return [g.dataset.nodeId, { x: r.x + r.width / 2 - canvas.x, y: r.y + r.height / 2 - canvas.y }];
+        }),
+      );
+      return { circles, labels, nodes };
+    });
+    const { circles, labels, nodes } = geometry;
+    for (const c of circles) {
+      expect(c.cx).toBeCloseTo(nodes[0].x, 0); // round the start
+      expect(c.cy).toBeCloseTo(nodes[0].y, 0);
+    }
+    const onRing = (id: number, ring: number) =>
+      expect(Math.hypot(nodes[id].x - circles[ring].cx, nodes[id].y - circles[ring].cy)).toBeCloseTo(circles[ring].r, 0);
+    onRing(4, 0); // δ 12
+    onRing(3, 1); // δ 9
+    onRing(2, 2); // δ 6
+    onRing(1, 3); // δ 4
+    expect(labels[0].x).toBeCloseTo(circles[0].cx, 0); // the outermost label: top centre
+    expect(labels[0].y).toBeCloseTo(circles[0].cy - circles[0].r, 0);
+    for (let i = 0; i < 4; i++) {
+      // Every label sits on its own circle, in the upper half.
+      expect(Math.hypot(labels[i].x - circles[i].cx, labels[i].y - circles[i].cy)).toBeCloseTo(circles[i].r, 0);
+      expect(labels[i].y).toBeLessThan(circles[i].cy);
+    }
+    // Leaving the view takes the circles away.
+    await page.getByRole('button', { name: 'Show by distance' }).click();
+    await expect(rings).toHaveCount(0);
+  });
+
+  test('hovering a vertex shows its shortest distance δ, even before the run has reached it', async ({ page }) => {
+    await build(page);
+    await run(page);
+    const note = cv.node(4).locator('.node-note');
+    await expect(note).toBeHidden();
+    await expect(cv.node(4).locator('.sim-label')).toHaveText('∞'); // not reached yet
+    const box = (await cv.node(4).locator('circle').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(note).toBeVisible();
+    await expect(note).toHaveText('δ = 12');
+    const above = (await note.boundingBox())!;
+    expect(above.y + above.height).toBeLessThan(box.y + 2); // above the vertex
+    await page.mouse.move(5, 790);
+    await expect(note).toBeHidden();
+  });
+
+  test('other algorithms show no distance note on hover', async ({ page }) => {
+    await build(page);
+    await page.getByRole('combobox', { name: 'Algorithm' }).click();
+    await page.getByRole('option', { name: 'Bellman–Ford algorithm' }).click();
+    await run(page);
+    const box = (await cv.node(4).locator('circle').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(cv.node(4).locator('.node-note')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Show by distance' })).toBeHidden();
+  });
+
   test('hovering the priority queue shows the vertex ids, on the canvas and in the strip', async ({ page }) => {
     await build(page);
     await run(page);

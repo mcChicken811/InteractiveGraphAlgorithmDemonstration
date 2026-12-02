@@ -1,9 +1,9 @@
 import { Graph, type NodeId } from './graph.js';
 import type { Weighting } from './graph-views.js';
 import { ForceLayout, type EdgeWeight } from './layout.js';
-import type { ArcDiagram, ForestDiagram, Highlight } from './algorithms/types.js';
+import type { ArcDiagram, ForestDiagram, Highlight, RadialDiagram } from './algorithms/types.js';
 import { fitFontSize } from './label-fit.js';
-import { halfEllipse, rowLayout, treeLayout } from './arc-diagram.js';
+import { halfEllipse, radialLayout, rowLayout, treeLayout, type Ring } from './arc-diagram.js';
 import { cutShape, groupSeams, loopsPath, polylinesPath, type CutFeature, type CutMode, type Side } from './voronoi.js';
 import { nodeCountFor, randomArcs, randomPositions } from './random-graph.js';
 
@@ -66,7 +66,7 @@ export interface EditorCallbacks {
  * showArcDiagram), its depth-first forest ('forest', see showForest), or BFS's tree
  * ('tree', shown the same way as a forest).
  */
-type Arrangement = 'line' | 'forest' | 'tree';
+type Arrangement = 'line' | 'forest' | 'tree' | 'radial';
 
 interface ArcState {
   kind: Arrangement;
@@ -76,6 +76,10 @@ interface ArcState {
   diagram: ArcDiagram | null;
   /** forest: where each vertex goes. */
   forest: ForestDiagram | null;
+  /** radial: each vertex's distance and direction from the centre. */
+  radial: RadialDiagram | null;
+  /** radial: the circles round the centre, one per distance (set when the vertices are placed). */
+  rings?: { centre: Point; rings: Ring[] };
   rank: Map<NodeId, number>;
   /** tree: the vertices set aside (BFS: not reached yet). */
   aside: Set<NodeId>;
@@ -155,6 +159,8 @@ export class GraphEditor {
 
   /** An algorithm's cut, drawn under everything: one side's territory and the border. */
   private readonly cutLayer: SVGGElement;
+  /** Show by distance: dashed circles round the centre, one per distance, each labelled at its top. */
+  private readonly ringLayer: SVGGElement;
   private readonly cutRegion: SVGPathElement;
   private readonly cutBorder: SVGPathElement;
   /**
@@ -208,7 +214,8 @@ export class GraphEditor {
     this.edgeLayer = svgEl('g', { class: 'edges' });
     this.previewLine = svgEl('line', { class: 'preview-line' });
     this.nodeLayer = svgEl('g', { class: 'nodes' });
-    svg.append(arrowDefs(), this.cutLayer, this.edgeLayer, this.previewLine, this.nodeLayer);
+    this.ringLayer = svgEl('g', { class: 'distance-rings', 'aria-hidden': 'true' });
+    svg.append(arrowDefs(), this.cutLayer, this.ringLayer, this.edgeLayer, this.previewLine, this.nodeLayer);
 
     svg.addEventListener('pointerdown', this.onPointerDown);
     svg.addEventListener('pointermove', this.onPointerMove);
@@ -491,6 +498,7 @@ export class GraphEditor {
       highlightSpine: true,
       diagram,
       forest: null,
+      radial: null,
       rank: new Map(diagram.order.map((id, i) => [id, i])),
       aside: new Set(),
       spine: keys(diagram.spine),
@@ -521,9 +529,36 @@ export class GraphEditor {
       highlightSpine: forest.highlightSpine ?? true,
       diagram: null,
       forest,
+      radial: null,
       rank: new Map(),
       aside: new Set(forest.aside ?? []),
       spine: keys(forest.spine),
+      below: new Set(),
+      backward: new Set(),
+      maxBulge: FOREST_MAX_BULGE,
+      leaving: false,
+    });
+  }
+
+  /**
+   * Shows the vertices around a centre by distance (Dijkstra's Show by distance): the
+   * centre in the middle of the canvas, each other vertex out from it in proportion to its
+   * distance, in the direction the diagram gives; vertices with no distance go in a group
+   * on the right. Tree edges (`spine`) are straight, not highlighted; the others curve, as
+   * in the forest view. Auto-layout is turned off; showArcDiagram(null) leaves it.
+   */
+  showRadial(radial: RadialDiagram): void {
+    const keys = (pairs: Array<[NodeId, NodeId]>) =>
+      new Set(pairs.map(([a, b]) => this.edgeKey(a, b, this.graph.directed)));
+    this.enterArrangement({
+      kind: 'radial',
+      highlightSpine: false,
+      diagram: null,
+      forest: null,
+      radial,
+      rank: new Map(),
+      aside: new Set(radial.aside ?? []),
+      spine: keys(radial.spine),
       below: new Set(),
       backward: new Set(),
       maxBulge: FOREST_MAX_BULGE,
@@ -571,7 +606,15 @@ export class GraphEditor {
     const insets = this.callbacks.canvasInsets?.();
     const pads = insets ? { padTop: insets.top, padBottom: insets.bottom } : {};
     let to: Map<NodeId, Point>;
-    if (arc.kind !== 'line') {
+    if (arc.kind === 'radial') {
+      const radial = arc.radial!;
+      const places = radial.places.filter((p) => this.graph.getNode(p.id));
+      const aside = (radial.aside ?? []).filter((id) => this.graph.getNode(id));
+      const centre = places.findIndex((p) => p.id === radial.centre);
+      const { points, aside: group, centre: middle, rings } = radialLayout(places, centre, aside.length, bounds, pads);
+      arc.rings = { centre: middle, rings };
+      to = new Map([...places.map((p, i): [NodeId, Point] => [p.id, points[i]]), ...aside.map((id, i): [NodeId, Point] => [id, group[i]])]);
+    } else if (arc.kind !== 'line') {
       const places = arc.forest!.places.filter((p) => this.graph.getNode(p.id));
       const aside = (arc.forest!.aside ?? []).filter((id) => this.graph.getNode(id));
       const { tree, aside: group } = treeLayout(places, aside.length, bounds, pads);
@@ -1015,7 +1058,10 @@ export class GraphEditor {
         const label = svgEl('text', { class: 'node-index', 'text-anchor': 'middle', 'dominant-baseline': 'central' });
         label.textContent = String(node.id);
         const simLabel = svgEl('text', { class: 'sim-label', 'text-anchor': 'middle', 'dominant-baseline': 'central' });
-        g.append(svgEl('circle', { r: NODE_RADIUS }), label, simLabel);
+        // An algorithm's note shown above the vertex on hover (Dijkstra: its shortest distance).
+        const note = svgEl('g', { class: 'node-note' });
+        note.append(svgEl('rect', { rx: 9, height: 18, y: -NODE_RADIUS - 24 }), svgEl('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central', y: -NODE_RADIUS - 15 }));
+        g.append(svgEl('circle', { r: NODE_RADIUS }), label, simLabel, note);
         this.nodeLayer.append(g);
         this.nodeEls.set(node.id, g);
       }
@@ -1030,6 +1076,15 @@ export class GraphEditor {
       // Long labels (DFS's "d,f") shrink to stay inside the circle.
       const size = fitFontSize(text, SIM_LABEL_WIDTH, SIM_LABEL_FONT);
       simLabel.style.fontSize = size < SIM_LABEL_FONT ? `${size}px` : '';
+      const note = this.highlight?.hoverNotes?.[node.id] ?? '';
+      const noteEl = g.querySelector<SVGGElement>('.node-note')!;
+      if (note) g.dataset.note = note;
+      else delete g.dataset.note;
+      if (noteEl.querySelector('text')!.textContent !== note) {
+        noteEl.querySelector('text')!.textContent = note;
+        const width = 12 + note.length * 7;
+        setAttrs(noteEl.querySelector('rect')!, { x: -width / 2, width });
+      }
     }
     for (const [id, g] of this.nodeEls) {
       if (!liveNodes.has(id)) {
@@ -1041,6 +1096,50 @@ export class GraphEditor {
     this.svg.classList.toggle('has-selection', this.selected !== null);
     this.updatePreview();
     this.renderCut();
+    this.renderRings();
+  }
+
+  /**
+   * Show by distance: a dashed circle round the centre for each distance the vertices are
+   * at, through those vertices, with the distance in a small label at the top of its arc.
+   * A label that would overlap the one on the circle just outside it slides along its own
+   * arc, a little at a time, until it is clear. Nothing in any other arrangement.
+   */
+  private renderRings(): void {
+    const arc = this.arc;
+    const data = arc && arc.kind === 'radial' && !arc.leaving ? arc.rings : undefined;
+    const key = data ? JSON.stringify(data) : '';
+    if (this.ringLayer.dataset.key === key) return;
+    this.ringLayer.dataset.key = key;
+    this.ringLayer.replaceChildren();
+    if (!data) return;
+    const { centre, rings } = data;
+    const placed: Array<{ x: number; y: number; w: number }> = [];
+    const clear = (x: number, y: number, w: number) =>
+      placed.every((b) => Math.abs(b.x - x) >= (b.w + w) / 2 + 4 || Math.abs(b.y - y) >= 20);
+    // Outermost first: inner labels give way along their arcs.
+    for (const ring of [...rings].reverse()) {
+      const circle = svgEl('circle', { class: 'ring', cx: centre.x, cy: centre.y, r: ring.radius });
+      const text = ring.distances.join(', ');
+      const w = 12 + text.length * 7;
+      let angle = -Math.PI / 2;
+      for (let k = 1; k < 12; k++) {
+        const x = centre.x + ring.radius * Math.cos(angle);
+        const y = centre.y + ring.radius * Math.sin(angle);
+        if (clear(x, y, w)) break;
+        // Try either side of the top, further each time (k: 1 → right, 2 → left, ...).
+        const step = Math.ceil(k / 2) * Math.min(0.5, (w + 8) / Math.max(1, ring.radius));
+        angle = -Math.PI / 2 + (k % 2 ? step : -step);
+      }
+      const x = centre.x + ring.radius * Math.cos(angle);
+      const y = centre.y + ring.radius * Math.sin(angle);
+      placed.push({ x, y, w });
+      const label = svgEl('g', { class: 'ring-label' });
+      label.dataset.distance = text;
+      label.append(svgEl('rect', { x: x - w / 2, y: y - 9, width: w, height: 18, rx: 9 }), svgEl('text', { x, y, 'text-anchor': 'middle', 'dominant-baseline': 'central' }));
+      label.querySelector('text')!.textContent = text;
+      this.ringLayer.append(circle, label);
+    }
   }
 
   /**

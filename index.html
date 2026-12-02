@@ -55,6 +55,8 @@
         <button id="forest-btn" type="button" hidden aria-pressed="false">Show as forest</button>
         <!-- BFS, Dijkstra and Bellman–Ford, while they run: a toggle arranging the vertices as the search tree so far. -->
         <button id="tree-btn" type="button" hidden aria-pressed="false">Show as tree</button>
+        <!-- Dijkstra, while it runs: a toggle placing the start in the middle and each vertex out from it by its shortest distance. -->
+        <button id="radial-btn" type="button" hidden aria-pressed="false">Show by distance</button>
         <!-- Bellman–Ford, while it runs: plays the rest of the current pass over the edges, 15 a second (press again to pause). -->
         <button
           id="cycle-btn"
@@ -224,6 +226,9 @@
                   white, extracted vertices are green. At the end, the white edges are the shortest-paths tree.
                   <strong>Hover the priority queue</strong> to see the vertex numbers. <strong>Show as tree</strong>
                   arranges the vertices as the tree of predecessors so far, rearranging after each Update.
+                  <strong>Show by distance</strong> puts the start in the middle and each vertex out from it by its
+                  shortest distance, on dashed circles labelled with the distance, and <strong>hovering a
+                  vertex</strong> shows that distance (δ) at any time.
                 </li>
                 <li>
                   After <strong>Topological sort</strong> in DFS, the button becomes <strong>Find shortest path for

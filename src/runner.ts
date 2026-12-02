@@ -24,6 +24,8 @@ export interface RunnerElements {
   forest?: HTMLButtonElement;
   /** "Show as tree", a toggle offered while the simulation has a search tree to show (BFS, Dijkstra, Bellman–Ford). */
   tree?: HTMLButtonElement;
+  /** "Show by distance", a toggle offered while the simulation has a distance view (Dijkstra). */
+  radial?: HTMLButtonElement;
   /** "Full cycle", offered while the simulation goes in passes over the edges (Bellman–Ford): plays the rest of a pass. */
   cycle?: HTMLButtonElement;
   /** The Unweighted / Weighted / Positive switch (locked when an algorithm requires a weighting or reads the weights). */
@@ -75,6 +77,9 @@ export const FULL_CYCLE_RATE = 15;
  *            arranges the vertices as the search tree so far (the start on top), the
  *            vertices not reached yet grouped on the right; each Update then glides them
  *            into place. Pressing it again, or turning auto-layout on, leaves it;
+ *   Show by distance → (Dijkstra) a toggle: the start in the middle and every vertex out
+ *            from it in proportion to its shortest distance (worked out before the run).
+ *            Pressing it again, or turning auto-layout on, leaves it;
  *   Full cycle → (Bellman–Ford) a toggle: plays the rest of the current pass over the
  *            edges, FULL_CYCLE_RATE steps a second, Update greyed out meanwhile; pressing
  *            it again pauses. It stops by itself at the end of the pass (or of the run);
@@ -108,6 +113,7 @@ export class AlgorithmRunner {
     el.topo?.addEventListener('click', () => this.topoClicked());
     el.forest?.addEventListener('click', () => this.toggleForest());
     el.tree?.addEventListener('click', () => this.toggleTree());
+    el.radial?.addEventListener('click', () => this.toggleRadial());
     el.cycle?.addEventListener('click', () => this.toggleCycle());
     this.updateControls();
   }
@@ -286,6 +292,31 @@ export class AlgorithmRunner {
   }
 
   /**
+   * Shows the vertices around the start by their shortest distance (Dijkstra), or leaves
+   * that view when it is shown. The run goes on either way.
+   */
+  toggleRadial(): void {
+    const simulation = this.simulation;
+    if (!simulation?.distanceView) return;
+    if (this.editor.arrangement === 'radial') {
+      this.editor.showArcDiagram(null); // vertices stay where they are
+      this.updateControls();
+      this.hooks.message('Left the distance view: the vertices stay where they are. Press Show by distance to arrange them again.');
+      return;
+    }
+    const view = simulation.distanceView();
+    this.editor.showRadial(view);
+    this.updateControls();
+    const away = view.aside?.length ?? 0;
+    this.hooks.message(
+      `By distance from ${view.centre}, worked out before the run: the start in the middle, each vertex out from it in ` +
+        'proportion to its shortest distance, along the branches of the shortest-paths tree. ' +
+        (away ? `The ${away} not reachable wait on the right. ` : '') +
+        'Hover a vertex to see its distance.',
+    );
+  }
+
+  /**
    * Shows the simulation's search tree so far (BFS: the breadth-first tree; Dijkstra: the
    * shortest-paths tree), or leaves it when it is shown. The run goes on either way.
    */
@@ -446,6 +477,12 @@ export class AlgorithmRunner {
       cycle.setAttribute('aria-pressed', String(this.playingCycle));
     }
     this.el.step.disabled = this.playingCycle;
+    // Show by distance: while the simulation has a distance view (Dijkstra), pressed while shown.
+    const radial = this.el.radial;
+    if (radial) {
+      radial.hidden = !(this.simulation && typeof this.simulation.distanceView === 'function');
+      radial.setAttribute('aria-pressed', String(this.editor.arrangement === 'radial'));
+    }
     // Show as tree: while the simulation has a search tree (BFS), pressed while it is shown.
     const tree = this.el.tree;
     if (tree) {

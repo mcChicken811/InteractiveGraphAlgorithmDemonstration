@@ -998,6 +998,93 @@
 		};
 	}
 	/**
+	* Places vertices around a centre by distance (Dijkstra's Show by distance): the centre
+	* vertex (`centre`, an index into `places`) in the middle of the free space, every other
+	* vertex in the direction of its `angle`, at a radius in proportion to its `radius` — the
+	* farthest at the edge of the space — but never nearer than MIN_RADIUS, so vertices at
+	* distance 0 do not cover the centre. `aside` vertices go in a group on the right, as in
+	* treeLayout, and the circle is centred in the space to their left.
+	*
+	* Vertices at similar distances in similar directions would overlap (near the centre
+	* especially, where the scale crowds them), so pairs closer than RADIAL_GAP are then
+	* spread apart along their own circles: only their angles change, never their radii, so
+	* the picture still reads distance as distance from the centre.
+	*/
+	function radialLayout(places, centre, aside, bounds, options = {}) {
+		const o = {
+			...FOREST_DEFAULTS,
+			...options
+		};
+		const group = aside ? treeLayout([], aside, bounds, o).aside : [];
+		const left = o.padX;
+		const right = group.length ? Math.min(...group.map((p) => p.x)) - 56 - 32 : bounds.width - o.padX;
+		const top = o.padTop;
+		const bottom = bounds.height - o.padBottom;
+		const middle = {
+			x: (left + right) / 2,
+			y: (top + bottom) / 2
+		};
+		const room = Math.max(0, Math.min((right - left) / 2, (bottom - top) / 2));
+		const farthest = Math.max(0, ...places.map((p) => p.radius).filter(Number.isFinite));
+		const scale = farthest > 0 ? room / farthest : 0;
+		const drawn = (radius) => Math.max(Math.min(64, room), radius * scale);
+		const radii = places.map((p, i) => i === centre ? 0 : drawn(p.radius));
+		const angles = places.map((p) => p.angle);
+		spreadAlongRings(radii, angles, centre);
+		const points = places.map((_, i) => i === centre ? { ...middle } : {
+			x: middle.x + radii[i] * Math.cos(angles[i]),
+			y: middle.y + radii[i] * Math.sin(angles[i])
+		});
+		const rings = [];
+		const distances = [...new Set(places.filter((_, i) => i !== centre).map((p) => p.radius))].filter(Number.isFinite).sort((a, b) => a - b);
+		for (const distance of distances) {
+			const radius = drawn(distance);
+			const last = rings.at(-1);
+			if (last && Math.abs(last.radius - radius) < .5) last.distances.push(distance);
+			else rings.push({
+				radius,
+				distances: [distance]
+			});
+		}
+		return {
+			points,
+			aside: group,
+			centre: middle,
+			scale,
+			rings
+		};
+	}
+	/**
+	* Separates points given in polar form (radius, angle) that are closer than RADIAL_GAP by
+	* turning them apart along their circles — each pair half the missing arc each way — over
+	* a few passes. Radii never change; the point at `fixed` (the centre) does not move.
+	*/
+	function spreadAlongRings(radii, angles, fixed) {
+		const at = (i) => ({
+			x: radii[i] * Math.cos(angles[i]),
+			y: radii[i] * Math.sin(angles[i])
+		});
+		for (let pass = 0; pass < 200; pass++) {
+			let moved = false;
+			for (let i = 0; i < radii.length; i++) for (let j = i + 1; j < radii.length; j++) {
+				if (i === fixed || j === fixed) continue;
+				const [p, q] = [at(i), at(j)];
+				const d = Math.hypot(p.x - q.x, p.y - q.y);
+				const dr = Math.abs(radii[i] - radii[j]);
+				if (d >= 53.5 || dr >= 54) continue;
+				const need = Math.sqrt(2916 - dr * dr) - Math.sqrt(Math.max(0, d * d - dr * dr));
+				let diff = angles[j] - angles[i];
+				while (diff > Math.PI) diff -= 2 * Math.PI;
+				while (diff < -Math.PI) diff += 2 * Math.PI;
+				const side = diff === 0 ? i < j ? 1 : -1 : Math.sign(diff);
+				angles[i] -= side * need / 2 / Math.max(1, radii[i]);
+				angles[j] += side * need / 2 / Math.max(1, radii[j]);
+				moved = true;
+			}
+			if (!moved) break;
+		}
+	}
+	/**
 	* A half ellipse from a to b whose major axis is the segment a–b (a half circle when
 	* |bulge| reaches half the distance), bulging `bulge` px to the left of the direction
 	* a → b (screen coordinates: for a left-to-right edge, positive is up), negative to the
@@ -1567,6 +1654,8 @@
 		tweenFrame = null;
 		/** An algorithm's cut, drawn under everything: one side's territory and the border. */
 		cutLayer;
+		/** Show by distance: dashed circles round the centre, one per distance, each labelled at its top. */
+		ringLayer;
 		cutRegion;
 		cutBorder;
 		/**
@@ -1621,7 +1710,11 @@
 			this.edgeLayer = svgEl("g", { class: "edges" });
 			this.previewLine = svgEl("line", { class: "preview-line" });
 			this.nodeLayer = svgEl("g", { class: "nodes" });
-			svg.append(arrowDefs(), this.cutLayer, this.edgeLayer, this.previewLine, this.nodeLayer);
+			this.ringLayer = svgEl("g", {
+				class: "distance-rings",
+				"aria-hidden": "true"
+			});
+			svg.append(arrowDefs(), this.cutLayer, this.ringLayer, this.edgeLayer, this.previewLine, this.nodeLayer);
 			svg.addEventListener("pointerdown", this.onPointerDown);
 			svg.addEventListener("pointermove", this.onPointerMove);
 			svg.addEventListener("pointerup", this.onPointerUp);
@@ -1873,6 +1966,7 @@
 				highlightSpine: true,
 				diagram,
 				forest: null,
+				radial: null,
 				rank: new Map(diagram.order.map((id, i) => [id, i])),
 				aside: /* @__PURE__ */ new Set(),
 				spine: keys(diagram.spine),
@@ -1901,9 +1995,34 @@
 				highlightSpine: forest.highlightSpine ?? true,
 				diagram: null,
 				forest,
+				radial: null,
 				rank: /* @__PURE__ */ new Map(),
 				aside: new Set(forest.aside ?? []),
 				spine: keys(forest.spine),
+				below: /* @__PURE__ */ new Set(),
+				backward: /* @__PURE__ */ new Set(),
+				maxBulge: FOREST_MAX_BULGE,
+				leaving: false
+			});
+		}
+		/**
+		* Shows the vertices around a centre by distance (Dijkstra's Show by distance): the
+		* centre in the middle of the canvas, each other vertex out from it in proportion to its
+		* distance, in the direction the diagram gives; vertices with no distance go in a group
+		* on the right. Tree edges (`spine`) are straight, not highlighted; the others curve, as
+		* in the forest view. Auto-layout is turned off; showArcDiagram(null) leaves it.
+		*/
+		showRadial(radial) {
+			const keys = (pairs) => new Set(pairs.map(([a, b]) => this.edgeKey(a, b, this.graph.directed)));
+			this.enterArrangement({
+				kind: "radial",
+				highlightSpine: false,
+				diagram: null,
+				forest: null,
+				radial,
+				rank: /* @__PURE__ */ new Map(),
+				aside: new Set(radial.aside ?? []),
+				spine: keys(radial.spine),
 				below: /* @__PURE__ */ new Set(),
 				backward: /* @__PURE__ */ new Set(),
 				maxBulge: FOREST_MAX_BULGE,
@@ -1958,7 +2077,17 @@
 				padBottom: insets.bottom
 			} : {};
 			let to;
-			if (arc.kind !== "line") {
+			if (arc.kind === "radial") {
+				const radial = arc.radial;
+				const places = radial.places.filter((p) => this.graph.getNode(p.id));
+				const aside = (radial.aside ?? []).filter((id) => this.graph.getNode(id));
+				const { points, aside: group, centre: middle, rings } = radialLayout(places, places.findIndex((p) => p.id === radial.centre), aside.length, bounds, pads);
+				arc.rings = {
+					centre: middle,
+					rings
+				};
+				to = new Map([...places.map((p, i) => [p.id, points[i]]), ...aside.map((id, i) => [id, group[i]])]);
+			} else if (arc.kind !== "line") {
 				const places = arc.forest.places.filter((p) => this.graph.getNode(p.id));
 				const aside = (arc.forest.aside ?? []).filter((id) => this.graph.getNode(id));
 				const { tree, aside: group } = treeLayout(places, aside.length, bounds, pads);
@@ -2362,7 +2491,17 @@
 						"text-anchor": "middle",
 						"dominant-baseline": "central"
 					});
-					g.append(svgEl("circle", { r: 20 }), label, simLabel);
+					const note = svgEl("g", { class: "node-note" });
+					note.append(svgEl("rect", {
+						rx: 9,
+						height: 18,
+						y: -44
+					}), svgEl("text", {
+						"text-anchor": "middle",
+						"dominant-baseline": "central",
+						y: -35
+					}));
+					g.append(svgEl("circle", { r: 20 }), label, simLabel, note);
 					this.nodeLayer.append(g);
 					this.nodeEls.set(node.id, g);
 				}
@@ -2376,6 +2515,18 @@
 				simLabel.textContent = text;
 				const size = fitFontSize(text, SIM_LABEL_WIDTH, SIM_LABEL_FONT);
 				simLabel.style.fontSize = size < SIM_LABEL_FONT ? `${size}px` : "";
+				const note = this.highlight?.hoverNotes?.[node.id] ?? "";
+				const noteEl = g.querySelector(".node-note");
+				if (note) g.dataset.note = note;
+				else delete g.dataset.note;
+				if (noteEl.querySelector("text").textContent !== note) {
+					noteEl.querySelector("text").textContent = note;
+					const width = 12 + note.length * 7;
+					setAttrs(noteEl.querySelector("rect"), {
+						x: -width / 2,
+						width
+					});
+				}
 			}
 			for (const [id, g] of this.nodeEls) if (!liveNodes.has(id)) {
 				g.remove();
@@ -2384,6 +2535,64 @@
 			this.svg.classList.toggle("has-selection", this.selected !== null);
 			this.updatePreview();
 			this.renderCut();
+			this.renderRings();
+		}
+		/**
+		* Show by distance: a dashed circle round the centre for each distance the vertices are
+		* at, through those vertices, with the distance in a small label at the top of its arc.
+		* A label that would overlap the one on the circle just outside it slides along its own
+		* arc, a little at a time, until it is clear. Nothing in any other arrangement.
+		*/
+		renderRings() {
+			const arc = this.arc;
+			const data = arc && arc.kind === "radial" && !arc.leaving ? arc.rings : void 0;
+			const key = data ? JSON.stringify(data) : "";
+			if (this.ringLayer.dataset.key === key) return;
+			this.ringLayer.dataset.key = key;
+			this.ringLayer.replaceChildren();
+			if (!data) return;
+			const { centre, rings } = data;
+			const placed = [];
+			const clear = (x, y, w) => placed.every((b) => Math.abs(b.x - x) >= (b.w + w) / 2 + 4 || Math.abs(b.y - y) >= 20);
+			for (const ring of [...rings].reverse()) {
+				const circle = svgEl("circle", {
+					class: "ring",
+					cx: centre.x,
+					cy: centre.y,
+					r: ring.radius
+				});
+				const text = ring.distances.join(", ");
+				const w = 12 + text.length * 7;
+				let angle = -Math.PI / 2;
+				for (let k = 1; k < 12; k++) {
+					if (clear(centre.x + ring.radius * Math.cos(angle), centre.y + ring.radius * Math.sin(angle), w)) break;
+					const step = Math.ceil(k / 2) * Math.min(.5, (w + 8) / Math.max(1, ring.radius));
+					angle = -Math.PI / 2 + (k % 2 ? step : -step);
+				}
+				const x = centre.x + ring.radius * Math.cos(angle);
+				const y = centre.y + ring.radius * Math.sin(angle);
+				placed.push({
+					x,
+					y,
+					w
+				});
+				const label = svgEl("g", { class: "ring-label" });
+				label.dataset.distance = text;
+				label.append(svgEl("rect", {
+					x: x - w / 2,
+					y: y - 9,
+					width: w,
+					height: 18,
+					rx: 9
+				}), svgEl("text", {
+					x,
+					y,
+					"text-anchor": "middle",
+					"dominant-baseline": "central"
+				}));
+				label.querySelector("text").textContent = text;
+				this.ringLayer.append(circle, label);
+			}
 		}
 		/**
 		* Draws the highlight's cut (S, V − S), if any: S's territory shaded, and the border with
@@ -3018,6 +3227,46 @@
 		};
 		place(root, 0);
 		return places;
+	}
+	/**
+	* Angles for a radial tree (Eades, "Drawing Free Trees", 1992): the root in the middle, and
+	* each vertex in the middle of an angular wedge that its parent's wedge shares out among
+	* the children by how many leaves each one's subtree has, so subtrees fan out side by side
+	* without crossing. The root's wedge is the full circle, from straight up, clockwise.
+	* Vertices not connected to `root` through `parent` (or caught in a loop) get no angle.
+	*/
+	function radialAngles(root, parent) {
+		const children = /* @__PURE__ */ new Map();
+		for (const [v, u] of parent) {
+			if (u === null) continue;
+			children.set(u, [...children.get(u) ?? [], v]);
+		}
+		const kids = /* @__PURE__ */ new Map();
+		const seen = /* @__PURE__ */ new Set([root]);
+		const order = [root];
+		for (let i = 0; i < order.length; i++) {
+			const own = (children.get(order[i]) ?? []).filter((c) => !seen.has(c));
+			for (const c of own) seen.add(c);
+			kids.set(order[i], own);
+			order.push(...own);
+		}
+		const leaves = /* @__PURE__ */ new Map();
+		for (const v of [...order].reverse()) {
+			const own = kids.get(v);
+			leaves.set(v, own.length ? own.reduce((sum, c) => sum + leaves.get(c), 0) : 1);
+		}
+		const angles = /* @__PURE__ */ new Map();
+		const assign = (v, start, span) => {
+			angles.set(v, start + span / 2);
+			let at = start;
+			for (const c of kids.get(v)) {
+				const share = span * leaves.get(c) / leaves.get(v);
+				assign(c, at, share);
+				at += share;
+			}
+		};
+		assign(root, -Math.PI / 2, 2 * Math.PI);
+		return angles;
 	}
 	// src/algorithms/bfs.ts
 	/**
@@ -3832,7 +4081,7 @@
 		create: (view) => new KruskalSimulation(view)
 	};
 	// src/algorithms/dijkstra.ts
-	var DijkstraSimulation = class {
+	var DijkstraSimulation = class DijkstraSimulation {
 		view;
 		source;
 		/** The min-priority queue's contents (membership; order comes from d). */
@@ -3844,7 +4093,14 @@
 		parent = /* @__PURE__ */ new Map();
 		/** S: the vertices in the order they were extracted. */
 		order = [];
-		constructor(view, source) {
+		/**
+		* The answer, worked out before the first step by a run of its own: δ(s, v), the
+		* shortest distance to each vertex (Infinity: not reachable), and the shortest-paths
+		* tree's predecessors. Shown on hover and by Show by distance.
+		*/
+		shortest;
+		shortestParent;
+		constructor(view, source, { lookAhead = true } = {}) {
 			this.view = view;
 			this.source = source;
 			const ids = view.nodeIds();
@@ -3854,6 +4110,15 @@
 			}
 			if (this.distance.has(source)) this.distance.set(source, 0);
 			this.inQueue = new Set(ids);
+			if (lookAhead) {
+				const ahead = new DijkstraSimulation(view, source, { lookAhead: false });
+				while (ahead.step());
+				this.shortest = ahead.distance;
+				this.shortestParent = ahead.parent;
+			} else {
+				this.shortest = this.distance;
+				this.shortestParent = this.parent;
+			}
 		}
 		/** The queue in extraction order: smallest d first, ties by lowest id. */
 		get queued() {
@@ -3931,7 +4196,31 @@
 				current: next,
 				done: [...this.order],
 				activeEdges: next !== null ? this.edgesToRelax() : this.predecessorEdges(),
-				labels: Object.fromEntries([...this.distance].map(([id, d]) => [id, formatDistance$2(d)]))
+				labels: Object.fromEntries([...this.distance].map(([id, d]) => [id, formatDistance$2(d)])),
+				hoverNotes: Object.fromEntries([...this.shortest].map(([id, d]) => [id, `δ = ${formatDistance$2(d)}`]))
+			};
+		}
+		/**
+		* Show by distance: the start in the middle and every vertex out from it in proportion to
+		* its shortest distance δ(s, v) — worked out before the run, so the picture holds still
+		* while the run fills in the d values. The directions come from the shortest-paths tree
+		* laid out radially (each subtree a wedge of its own). Vertices not reachable go aside.
+		*/
+		distanceView() {
+			const angles = radialAngles(this.source, this.shortestParent);
+			const places = [...angles].map(([id, angle]) => ({
+				id,
+				radius: this.shortest.get(id),
+				angle
+			}));
+			const placed = new Set(angles.keys());
+			const spine = [];
+			for (const [v, p] of this.shortestParent) if (p !== null && placed.has(v)) spine.push([p, v]);
+			return {
+				centre: this.source,
+				places,
+				spine,
+				aside: this.view.nodeIds().filter((id) => !placed.has(id))
 			};
 		}
 		priorityQueueSnapshot() {
@@ -4353,6 +4642,9 @@
 	*            arranges the vertices as the search tree so far (the start on top), the
 	*            vertices not reached yet grouped on the right; each Update then glides them
 	*            into place. Pressing it again, or turning auto-layout on, leaves it;
+	*   Show by distance → (Dijkstra) a toggle: the start in the middle and every vertex out
+	*            from it in proportion to its shortest distance (worked out before the run).
+	*            Pressing it again, or turning auto-layout on, leaves it;
 	*   Full cycle → (Bellman–Ford) a toggle: plays the rest of the current pass over the
 	*            edges, FULL_CYCLE_RATE steps a second, Update greyed out meanwhile; pressing
 	*            it again pauses. It stops by itself at the end of the pass (or of the run);
@@ -4386,6 +4678,7 @@
 			el.topo?.addEventListener("click", () => this.topoClicked());
 			el.forest?.addEventListener("click", () => this.toggleForest());
 			el.tree?.addEventListener("click", () => this.toggleTree());
+			el.radial?.addEventListener("click", () => this.toggleRadial());
 			el.cycle?.addEventListener("click", () => this.toggleCycle());
 			this.updateControls();
 		}
@@ -4513,6 +4806,25 @@
 			const waiting = forest.aside?.length ?? 0;
 			if (simulation.finished) this.hooks.message(`Depth-first forest: ${trees}. As on the timestamp chart, each row is a depth and each vertex sits above the middle of its [d, f] interval, its descendants below it. Tree edges in white; the other edges curve. Press Finish or Stop to end.`);
 			else this.hooks.message(`Depth-first forest so far: ${trees}. As on the timestamp chart, each row is a depth and each vertex sits above the middle of its [d, f] interval ([d, now] while it runs), its descendants below it. ` + (waiting ? `The ${waiting} not discovered yet wait on the right; each Update brings the new ones in.` : "Every vertex is discovered."));
+		}
+		/**
+		* Shows the vertices around the start by their shortest distance (Dijkstra), or leaves
+		* that view when it is shown. The run goes on either way.
+		*/
+		toggleRadial() {
+			const simulation = this.simulation;
+			if (!simulation?.distanceView) return;
+			if (this.editor.arrangement === "radial") {
+				this.editor.showArcDiagram(null);
+				this.updateControls();
+				this.hooks.message("Left the distance view: the vertices stay where they are. Press Show by distance to arrange them again.");
+				return;
+			}
+			const view = simulation.distanceView();
+			this.editor.showRadial(view);
+			this.updateControls();
+			const away = view.aside?.length ?? 0;
+			this.hooks.message(`By distance from ${view.centre}, worked out before the run: the start in the middle, each vertex out from it in proportion to its shortest distance, along the branches of the shortest-paths tree. ` + (away ? `The ${away} not reachable wait on the right. ` : "") + "Hover a vertex to see its distance.");
 		}
 		/**
 		* Shows the simulation's search tree so far (BFS: the breadth-first tree; Dijkstra: the
@@ -4657,6 +4969,11 @@
 				cycle.setAttribute("aria-pressed", String(this.playingCycle));
 			}
 			this.el.step.disabled = this.playingCycle;
+			const radial = this.el.radial;
+			if (radial) {
+				radial.hidden = !(this.simulation && typeof this.simulation.distanceView === "function");
+				radial.setAttribute("aria-pressed", String(this.editor.arrangement === "radial"));
+			}
 			const tree = this.el.tree;
 			if (tree) {
 				tree.hidden = !(this.simulation && typeof this.simulation.searchTree === "function");
@@ -5738,6 +6055,7 @@
 		topo: document.querySelector("#topo-btn"),
 		forest: document.querySelector("#forest-btn"),
 		tree: document.querySelector("#tree-btn"),
+		radial: document.querySelector("#radial-btn"),
 		cycle: document.querySelector("#cycle-btn"),
 		weightSwitch: document.querySelector("#weight-switch"),
 		directionSwitch: document.querySelector("#direction-switch"),
@@ -5772,6 +6090,7 @@
 		if (leaving === "line") showMessage("Auto-layout on: left the topological order. Press Topological sort to line the vertices up again.");
 		else if (leaving === "forest") showMessage("Auto-layout on: left the forest. Press Show as forest to arrange the vertices as trees again.");
 		else if (leaving === "tree") showMessage("Auto-layout on: left the tree. Press Show as tree to arrange the vertices as a tree again.");
+		else if (leaving === "radial") showMessage("Auto-layout on: left the distance view. Press Show by distance to arrange the vertices by distance again.");
 	});
 	const isPanelOpen = () => !panel.hasAttribute("hidden");
 	function setPanelOpen(open) {

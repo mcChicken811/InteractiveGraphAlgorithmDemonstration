@@ -190,6 +190,7 @@ runner = new AlgorithmRunner(
     topo: document.querySelector<HTMLButtonElement>('#topo-btn')!,
     forest: document.querySelector<HTMLButtonElement>('#forest-btn')!,
     tree: document.querySelector<HTMLButtonElement>('#tree-btn')!,
+    radial: document.querySelector<HTMLButtonElement>('#radial-btn')!,
     cycle: document.querySelector<HTMLButtonElement>('#cycle-btn')!,
     weightSwitch: document.querySelector<HTMLFieldSetElement>('#weight-switch')!,
     directionSwitch: document.querySelector<HTMLFieldSetElement>('#direction-switch')!,
@@ -237,6 +238,8 @@ layoutBtn.addEventListener('click', () => {
     showMessage('Auto-layout on: left the forest. Press Show as forest to arrange the vertices as trees again.');
   } else if (leaving === 'tree') {
     showMessage('Auto-layout on: left the tree. Press Show as tree to arrange the vertices as a tree again.');
+  } else if (leaving === 'radial') {
+    showMessage('Auto-layout on: left the distance view. Press Show by distance to arrange the vertices by distance again.');
   }
 });
 

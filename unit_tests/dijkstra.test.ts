@@ -63,6 +63,8 @@ describe('DijkstraSimulation on CLRS Figure 22.6', () => {
         [s, y],
       ],
       labels: { 0: '0', 1: '∞', 2: '∞', 3: '∞', 4: '∞' },
+      // Hovering tells the final shortest distance from the start, worked out up front.
+      hoverNotes: { 0: 'δ = 0', 1: 'δ = 8', 2: 'δ = 9', 3: 'δ = 5', 4: 'δ = 7' },
     });
     expect(sim.priorityQueueSnapshot()).toEqual({ items: [s, t, x, y, z], incoming: [] });
     expect(sim.describe()).toBe('Dijkstra from 0. Every d is ∞ except 0.d = 0. Press Update to extract 0 and relax its edges.');
@@ -132,6 +134,33 @@ describe('DijkstraSimulation on CLRS Figure 22.6', () => {
     const arcs = g.getArcs();
     runToEnd(sim);
     expect(g.getArcs()).toEqual(arcs);
+  });
+});
+
+describe('distance view (for "Show by distance") and the shortest distances up front', () => {
+  it('works out every shortest distance and the tree before the first step', () => {
+    const sim = new DijkstraSimulation(positive(g), s);
+    expect(Object.fromEntries(sim.shortest)).toEqual({ 0: 0, 1: 8, 2: 9, 3: 5, 4: 7 });
+    expect(Object.fromEntries(sim.shortestParent)).toEqual({ 0: null, 1: y, 2: t, 3: s, 4: y });
+    expect(Object.fromEntries(sim.distance)).toEqual({ 0: 0, 1: Infinity, 2: Infinity, 3: Infinity, 4: Infinity }); // the run itself has not started
+  });
+
+  it('places every vertex by its shortest distance round the start, along the final tree', () => {
+    const sim = new DijkstraSimulation(positive(g), s);
+    const view = sim.distanceView();
+    expect(view.centre).toBe(s);
+    expect(Object.fromEntries(view.places.map((p) => [p.id, p.radius]))).toEqual({ 0: 0, 1: 8, 2: 9, 3: 5, 4: 7 });
+    expect(new Set(view.spine.map(([a, b]) => `${a}>${b}`))).toEqual(new Set(['3>1', '1>2', '0>3', '3>4']));
+    expect(view.aside).toEqual([]);
+    sim.step();
+    expect(sim.distanceView()).toEqual(view); // the same all through the run
+  });
+
+  it('vertices that cannot be reached wait aside, and their note says ∞', () => {
+    g.addNode(0, 0); // 5, on its own
+    const sim = new DijkstraSimulation(positive(g), s);
+    expect(sim.distanceView().aside).toEqual([5]);
+    expect(sim.highlight().hoverNotes![5]).toBe('δ = ∞');
   });
 });
 

@@ -71,6 +71,11 @@ export interface Highlight {
    * adjacency list, and row `from`, column `to` in the adjacency matrix.
    */
   representationEdge?: { from: NodeId; to: NodeId };
+  /**
+   * A note shown above a vertex while the pointer is over it (Dijkstra: its final shortest
+   * distance, "δ = 7", known from the start).
+   */
+  hoverNotes?: Record<NodeId, string>;
 }
 
 export interface ExploredEdge {
@@ -167,6 +172,21 @@ export interface ForestDiagram {
   asideNote?: string;
 }
 
+/**
+ * The vertices around a centre by distance (Dijkstra's "Show by distance"): the centre
+ * vertex in the middle, each other vertex `radius` (a distance, in weight units) out from
+ * it in the direction `angle` (radians, clockwise from the right, as on screen).
+ */
+export interface RadialDiagram {
+  /** The vertex in the middle (radius 0). */
+  centre: NodeId;
+  places: Array<{ id: NodeId; radius: number; angle: number }>;
+  /** Tree edges: straight, from the centre outwards. All other edges curve. */
+  spine: Array<[NodeId, NodeId]>;
+  /** Vertices with no distance (not reachable), grouped on the right. */
+  aside?: NodeId[];
+}
+
 /** One vertex's [discovery, finish] interval on a timestamp chart (DFS). */
 export interface TimestampInterval {
   id: NodeId;
@@ -252,6 +272,11 @@ export interface Simulation {
    * cycle button next to Update, which plays those steps at FULL_CYCLE_RATE per second.
    */
   stepsLeftInPass?(): number;
+  /**
+   * Offered while running (Dijkstra): the vertices around the start by their final
+   * shortest distance. Offering it puts a "Show by distance" toggle next to Update.
+   */
+  distanceView?(): RadialDiagram;
   /**
    * Offered once finished, while its topological line-up is shown (DFS): a program to go
    * on with on the same graph. The Topological sort button then turns into a filled button

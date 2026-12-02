@@ -1,7 +1,7 @@
 import type { NodeId } from '../graph.js';
 import type { GraphView } from '../graph-views.js';
-import type { AlgorithmDefinition, ForestDiagram, Highlight, QueueSnapshot, Simulation } from './types.js';
-import { tidyTree } from './tidy-tree.js';
+import type { AlgorithmDefinition, ForestDiagram, Highlight, QueueSnapshot, RadialDiagram, Simulation } from './types.js';
+import { radialAngles, tidyTree } from './tidy-tree.js';
 
 /**
  * Dijkstra's single-source shortest-paths algorithm as defined in CLRS (Introduction to
@@ -63,9 +63,18 @@ export class DijkstraSimulation implements Simulation {
   /** S: the vertices in the order they were extracted. */
   readonly order: NodeId[] = [];
 
+  /**
+   * The answer, worked out before the first step by a run of its own: δ(s, v), the
+   * shortest distance to each vertex (Infinity: not reachable), and the shortest-paths
+   * tree's predecessors. Shown on hover and by Show by distance.
+   */
+  readonly shortest: ReadonlyMap<NodeId, number>;
+  readonly shortestParent: ReadonlyMap<NodeId, NodeId | null>;
+
   constructor(
     private readonly view: GraphView,
     readonly source: NodeId,
+    { lookAhead = true } = {},
   ) {
     const ids = view.nodeIds();
     for (const id of ids) {
@@ -74,6 +83,15 @@ export class DijkstraSimulation implements Simulation {
     }
     if (this.distance.has(source)) this.distance.set(source, 0);
     this.inQueue = new Set(ids);
+    if (lookAhead) {
+      const ahead = new DijkstraSimulation(view, source, { lookAhead: false });
+      while (ahead.step());
+      this.shortest = ahead.distance;
+      this.shortestParent = ahead.parent;
+    } else {
+      this.shortest = this.distance;
+      this.shortestParent = this.parent;
+    }
   }
 
   /** The queue in extraction order: smallest d first, ties by lowest id. */
@@ -158,6 +176,28 @@ export class DijkstraSimulation implements Simulation {
       // The edges the next step relaxes; at the end, the shortest-paths tree.
       activeEdges: next !== null ? this.edgesToRelax() : this.predecessorEdges(),
       labels: Object.fromEntries([...this.distance].map(([id, d]) => [id, formatDistance(d)])),
+      // Hovering a vertex tells its shortest distance, whatever the run has found so far.
+      hoverNotes: Object.fromEntries([...this.shortest].map(([id, d]) => [id, `δ = ${formatDistance(d)}`])),
+    };
+  }
+
+  /**
+   * Show by distance: the start in the middle and every vertex out from it in proportion to
+   * its shortest distance δ(s, v) — worked out before the run, so the picture holds still
+   * while the run fills in the d values. The directions come from the shortest-paths tree
+   * laid out radially (each subtree a wedge of its own). Vertices not reachable go aside.
+   */
+  distanceView(): RadialDiagram {
+    const angles = radialAngles(this.source, this.shortestParent);
+    const places = [...angles].map(([id, angle]) => ({ id, radius: this.shortest.get(id)!, angle }));
+    const placed = new Set(angles.keys());
+    const spine: Array<[NodeId, NodeId]> = [];
+    for (const [v, p] of this.shortestParent) if (p !== null && placed.has(v)) spine.push([p, v]);
+    return {
+      centre: this.source,
+      places,
+      spine,
+      aside: this.view.nodeIds().filter((id) => !placed.has(id)),
     };
   }
 
