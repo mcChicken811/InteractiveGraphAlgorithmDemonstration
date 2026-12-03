@@ -1134,12 +1134,16 @@ export class GraphEditor {
    * Show by distance: a dashed circle round the centre for each distance the vertices are
    * at, through those vertices, with the distance in a small label at the top of its arc.
    * A label that would overlap the one on the circle just outside it slides along its own
-   * arc, a little at a time, until it is clear. Nothing in any other arrangement.
+   * arc, a little at a time, until it is clear. The circle the vertex being considered
+   * (the highlight's current one) is on is highlighted, as that vertex is. Nothing in any
+   * other arrangement.
    */
   private renderRings(): void {
     const arc = this.arc;
     const data = arc && arc.kind === 'radial' && !arc.leaving ? arc.rings : undefined;
-    const key = data ? JSON.stringify(data) : '';
+    const current = this.highlight?.current ?? null;
+    const currentDistance = current === null ? undefined : arc?.radial?.places.find((p) => p.id === current && p.id !== arc.radial!.centre)?.radius;
+    const key = data ? JSON.stringify(data) + `|${currentDistance}` : '';
     if (this.ringLayer.dataset.key === key) return;
     this.ringLayer.dataset.key = key;
     this.ringLayer.replaceChildren();
@@ -1151,6 +1155,7 @@ export class GraphEditor {
     // Outermost first: inner labels give way along their arcs.
     for (const ring of [...rings].reverse()) {
       const circle = svgEl('circle', { class: 'ring', cx: centre.x, cy: centre.y, r: ring.radius });
+      const isCurrent = currentDistance !== undefined && ring.distances.includes(currentDistance);
       const text = ring.distances.join(', ');
       const w = 12 + text.length * 7;
       let angle = -Math.PI / 2;
@@ -1167,6 +1172,8 @@ export class GraphEditor {
       placed.push({ x, y, w });
       const label = svgEl('g', { class: 'ring-label' });
       label.dataset.distance = text;
+      circle.classList.toggle('current', isCurrent);
+      label.classList.toggle('current', isCurrent);
       label.append(svgEl('rect', { x: x - w / 2, y: y - 9, width: w, height: 18, rx: 9 }), svgEl('text', { x, y, 'text-anchor': 'middle', 'dominant-baseline': 'central' }));
       label.querySelector('text')!.textContent = text;
       this.ringLayer.append(circle, label);

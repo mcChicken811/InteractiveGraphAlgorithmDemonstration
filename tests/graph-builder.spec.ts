@@ -4302,6 +4302,22 @@ test.describe("algorithm simulation (Dijkstra's shortest paths)", () => {
     await expect.poll(() => cv.node(1).locator('circle').evaluate((c) => c.getBoundingClientRect().width)).toBeGreaterThan(30); // full size (points are under 16)
   });
 
+  test('the circle of the vertex being considered is highlighted, following the run', async ({ page }) => {
+    await build(page);
+    await run(page);
+    await page.getByRole('button', { name: 'Show by distance' }).click();
+    const current = () => cv.canvas.locator('.distance-rings .ring-label.current').allTextContents();
+    expect(await current()).toEqual([]); // the start (δ = 0) is next: it is the centre, on no circle
+    await update(page); // next: 1 (δ = 4)
+    await expect.poll(current).toEqual(['4']);
+    await expect(cv.canvas.locator('.distance-rings .ring.current')).toHaveCount(1);
+    expect(await cv.canvas.locator('.distance-rings .ring.current').evaluate((c) => getComputedStyle(c).stroke)).toBe('rgb(255, 255, 255)');
+    await update(page); // next: 2 (δ = 6)
+    await expect.poll(current).toEqual(['6']);
+    for (let i = 0; i < 3; i++) await update(page); // finished: nothing is next
+    await expect.poll(current).toEqual([]);
+  });
+
   test('hovering a vertex shows its shortest distance δ, even before the run has reached it', async ({ page }) => {
     await build(page);
     await run(page);
